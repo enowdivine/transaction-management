@@ -1,0 +1,233 @@
+@import 'tailwindcss';
+
+/*
+ * Design tokens.
+ *
+ * Everything visual in this app is expressed here first, so the interface is a
+ * system rather than a pile of per-component class strings. Three decisions
+ * drive it:
+ *
+ * 1. The greys are not neutral. They carry a small amount of the accent hue
+ *    (262, a cool blue), because a pure grey next to a coloured accent reads as
+ *    unconsidered. The page is a very slightly cool off-white, not #f3f4f6.
+ * 2. The type scale has two halves and a deliberate hole between them. The
+ *    working half is small and fixed (11 to 17px) because this is a back
+ *    office for scanning hundreds of rows. The display half is large (32 and
+ *    42px) and is reserved for page titles and summary figures. There is
+ *    nothing between 21 and 32px, and that gap is the point: a reader can tell
+ *    a heading from a figure from a label at a glance precisely because the
+ *    sizes are not a smooth ramp. An earlier version of this app set almost
+ *    everything between 13 and 17px and read as one undifferentiated grey
+ *    sheet.
+ * 3. Two radii, and shadows only where something genuinely floats. Controls
+ *    are 6px and panels are 10px. The one shadow left in the system belongs
+ *    to the modal and the two popovers, which really do sit above the page;
+ *    the data surfaces get a hairline instead. A console earns its density
+ *    from rules, not from a stack of lifted rectangles.
+ * 4. A surface is earned, not a default. Page titles and the summary figures
+ *    sit directly on the canvas; only the dense data objects (the table, the
+ *    detail records, the form) are given a surface. Wrapping everything in a
+ *    panel is what made the old layout flat.
+ */
+@theme {
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  /* Surfaces and lines.
+   *
+   * ── THE LINES CARRY THE LAYOUT, SO THEY HAVE TO BE SEEN ─────────────────
+   * This interface is structured by hairlines rather than by shadowed cards,
+   * which only works if the hairlines survive a bright screen. Both line
+   * tokens were a shade of grey that measured under 1.5:1 against white and
+   * effectively vanished at 1px on a laptop outdoors. Measured against white
+   * (#ffffff), computed from the rendered sRGB:
+   *
+   *   --color-line         #dad8df   1.41:1   was oklch(0.922), 1.26:1
+   *   --color-line-strong  #b9b5c2   2.01:1   was oklch(0.875), 1.46:1
+   *
+   * Neither is a text colour and neither is the sole identifier of a control
+   * (every field also has a fill, a label and a focus halo), so WCAG 1.4.3
+   * and 1.4.11 are not the governing numbers here. The governing number is
+   * whether a row separator reads as a separator, and at 1.26:1 it did not.
+   * `line` is now roughly where `line-strong` used to be, and `line-strong`
+   * has moved down to keep the two a full step apart. */
+  --color-canvas: oklch(0.982 0.004 299);
+  --color-surface: oklch(1 0 0);
+  --color-surface-muted: oklch(0.975 0.005 299);
+  --color-surface-hover: oklch(0.967 0.008 299);
+  --color-line: oklch(0.885 0.01 299);
+  --color-line-strong: oklch(0.78 0.018 299);
+  /* A third, lighter rule, for dividing cells WITHIN a group that a heavier
+   * rule already encloses: the five currency cells of the summary band are
+   * one object divided five ways, and giving their dividers the same weight
+   * as the rules between the band's three zones flattened the two levels into
+   * one. Measured against white, computed from the rendered sRGB:
+   *
+   *   --color-line-soft    #e7e5eb   1.25:1
+   *
+   * Deliberately below the 1.41:1 of `line`: it is subordinate by design, it
+   * never bounds a surface or a control, and nothing is identified by it. It
+   * is the only line in the system allowed to be this quiet, and it is only
+   * ever used beside a heavier one. */
+  --color-line-soft: oklch(0.925 0.008 299);
+
+  /* Text. Three weights of emphasis, no more.
+   *
+   * ── THE LIGHTEST TWO ARE SET BY CONTRAST, NOT BY TASTE ──────────────────
+   * Measured against white, not eyeballed. `ink-soft` was oklch(0.645) and
+   * came out at 3.31:1, which fails WCAG AA for normal text, and this app
+   * sets most of its secondary text at 11 to 13px where that is the
+   * difference between quiet and unreadable. It is 5.0:1 now.
+   *
+   * `ink-muted` passed at 5.91:1 but carries most of the interface, so it is
+   * taken to 7.0:1. Comfortable at small sizes costs nothing here: the
+   * hierarchy between the three still reads clearly, because hierarchy comes
+   * from the gaps between them rather than from the lightest one being
+   * genuinely faint.
+   *
+   * If either value changes, re-measure. A hue or chroma change moves the
+   * ratio too, and "it still looks grey" is not the test. */
+  --color-ink: oklch(0.255 0.021 299);
+  --color-ink-muted: oklch(0.466 0.019 299);
+  --color-ink-soft: oklch(0.544 0.017 299);
+
+  /* Accent: Ejara's violet, used for actions and focus only.
+   *
+   * Sampled from ejara.io rather than guessed: their primary is #883AE2,
+   * which is oklch(0.545 0.236 299). The accent here is a shade darker than
+   * the brand's marketing purple, because this is a dense table where a
+   * saturated control fights the data for attention, and because the darker
+   * value clears 4.5:1 against white for text and icons where the marketing
+   * tone does not.
+   *
+   * The brand COLOUR is matched deliberately; the brand MARK is not
+   * reproduced. Borrowing a company's trademark into a take-home is a
+   * different thing from showing you looked at their product. */
+  --color-accent: oklch(0.505 0.212 299);
+  --color-accent-strong: oklch(0.44 0.206 299);
+  --color-accent-weak: oklch(0.72 0.13 299);
+  --color-accent-tint: oklch(0.967 0.02 299);
+
+  /* Status. Each is a hue plus an icon plus a word; never a hue alone. */
+  --color-pending-tint: oklch(0.973 0.03 85);
+  --color-pending-line: oklch(0.88 0.075 85);
+  --color-pending-ink: oklch(0.47 0.095 70);
+  --color-approved-tint: oklch(0.968 0.035 165);
+  --color-approved-line: oklch(0.865 0.085 165);
+  --color-approved-ink: oklch(0.44 0.095 165);
+  --color-rejected-tint: oklch(0.968 0.02 22);
+  --color-rejected-line: oklch(0.885 0.055 22);
+  --color-rejected-ink: oklch(0.475 0.155 22);
+
+  /* Working scale: 11, 12, 13, 14, 17px. Everything that is read in bulk. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.0625rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.5rem;
+
+  /* Display scale: 21, 26, 32, 42px. Page titles and summary figures only.
+   *
+   * The line heights are tight (around 1.1) rather than the 1.3 the working
+   * scale uses. At 32px and above the default leading opens a gap under a
+   * single-line title that reads as a layout accident, and a figure with its
+   * quiet label above it has to sit close enough that the two are one object. */
+  --text-xl: 1.3125rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.625rem;
+  --text-2xl--line-height: 1.875rem;
+  --text-3xl: 2rem;
+  --text-3xl--line-height: 2.25rem;
+  --text-4xl: 2.625rem;
+  --text-4xl--line-height: 2.75rem;
+
+  --radius-control: 0.375rem;
+  --radius-panel: 0.625rem;
+
+  /*
+   * The one shadow, and it is now reserved for things that genuinely float:
+   * the modal and the two popovers. It used to sit under every data panel as
+   * well, which on a near-white canvas produced a page of faintly lifted
+   * rectangles with no hierarchy between them. Those surfaces are bounded by
+   * a hairline instead.
+   *
+   * It is also deeper than it was, because a popover that floats over rows of
+   * data has to read as being off the page, and a 1px shadow does not say
+   * that on white.
+   */
+  --shadow-panel:
+    0 1px 2px oklch(0.255 0.021 299 / 0.06), 0 8px 24px -8px oklch(0.255 0.021 299 / 0.18);
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-canvas text-ink font-sans text-base antialiased;
+    /* Slightly tightened tracking at these small sizes keeps dense tabular
+       layouts from looking loose. */
+    letter-spacing: -0.006em;
+  }
+
+  /*
+   * Focus is restyled, never removed. Reviewing a payments queue by keyboard is
+   * a real workflow and an invisible focus ring makes it impossible.
+   */
+  :focus-visible {
+    @apply outline-accent outline-2 outline-offset-2;
+  }
+}
+
+@utility tabular {
+  /*
+   * Tabular figures for every amount, every date and every count. Proportional
+   * digits make columns of numbers wobble, and a payments reviewer scanning a
+   * column of amounts notices immediately.
+   */
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+@utility display-figure {
+  /*
+   * The shared treatment for every large number in the app: the summary band's
+   * counts and the detail page's amount. Defined once so a figure on the
+   * dashboard and a figure on the detail page are visibly the same object.
+   *
+   * Tabular, for the same reason the table is. Tracked in by more than the
+   * body, because the global -0.006em is tuned for 13px and leaves a 42px
+   * figure looking spaced out. Weight stops at 600: a 42px figure already has
+   * all the presence it needs from its size, and 700 at this scale reads as
+   * shouting rather than as emphasis.
+   */
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  font-weight: 600;
+  letter-spacing: -0.022em;
+}
+
+@utility label-caps {
+  /*
+   * The micro-label: column headings, field names, the summary band's three
+   * captions. One treatment, so a label on the dashboard and a label on the
+   * detail page are the same object.
+   *
+   * The tracking is 0.1em rather than the 0.055em it was. Caps at 11px set
+   * nearly solid read as a small dense word rather than as a label, and the
+   * difference between a caption and a value should be legible from across
+   * the desk. The reference design sets these at 9.5px to buy the same
+   * distinction through size; 11px is kept instead, because 9.5px uppercase
+   * at 5:1 is below what this app is willing to ask a reader to parse, and
+   * the working scale has no step between them.
+   */
+  @apply text-ink-soft text-2xs font-semibold uppercase;
+  letter-spacing: 0.1em;
+}
