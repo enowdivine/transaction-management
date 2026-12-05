@@ -1,0 +1,11 @@
+<!--
+  The same mark as src/components/ui/Logo.tsx, at favicon scale and in the
+  accent (#7937c9 is --color-accent resolved out of oklch, because a favicon
+  gets no stylesheet). The glyph is painted white here rather than knocked
+  out: a tab strip is not a known colour, so a hole would show through to
+  whatever the browser happens to be using.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#7937c9" />
+  <path d="M16 8.8V13.73H8.27V18.27H16V23.2L24.27 16Z" fill="#fff" />
+</svg>
