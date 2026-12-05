@@ -68,7 +68,7 @@ Both apps ship a `.env.example` that is the authoritative list. Copy it to
 
 | Variable       | Default                 | Notes |
 | -------------- | ----------------------- | ----- |
-| `VITE_API_URL` | `http://localhost:3000` | Origin only. The client appends `/api`. |
+| `VITE_API_URL` | `http://localhost:3000` in dev | Origin only, no trailing path. The client appends `/api`. Optional in a build: when it is unset the app calls its own origin, which is what the deployed setup relies on. |
 
 The Vite dev server is pinned to 5173 with `strictPort`, because the backend
 allow-lists exactly that origin and a silent hop to 5174 would break CORS.
@@ -437,6 +437,38 @@ has to be expressed in minor units to stay exact.
 **Frontend component tests.** The pure logic is covered (see below). The
 components that call it are not, and a reviewer should know that is where the
 coverage stops.
+
+## The deployed demo
+
+The frontend is a static build on Vercel. The API and Postgres run on a small
+VPS behind nginx, under pm2.
+
+The two are stitched together on one origin: Vercel rewrites `/api/*` and
+`/health` to the API host, so the browser only ever talks to the Vercel origin
+and the API has no public hostname of its own.
+
+That is one decision doing several jobs at once:
+
+- **No mixed content.** The page is HTTPS. A browser refuses to call an HTTP
+  API from an HTTPS page, so a split-origin setup would need a certificate on
+  the API host. Proxying means the only TLS termination is Vercel's.
+- **No CORS on the hot path.** Same origin, so no preflight before every
+  `POST` and `PATCH`, and no exposed-header list to keep in step with the
+  export. `CORS_ORIGIN` is still required and still set, because it is what
+  protects the API if it is ever called from somewhere else.
+- **No API origin baked into the bundle.** Vite inlines env vars at build
+  time, so a hardcoded API origin means a rebuild whenever the API moves. The
+  deployed bundle resolves the origin at runtime from `window.location`.
+
+The cost, stated plainly: the Vercel-to-VPS hop is plain HTTP over the public
+internet. That is acceptable for a demo holding seed data and would not be
+acceptable for real transactions, where the API would sit behind its own
+certificate and this rewrite would point at `https://`.
+
+The deployed database is seeded with the same 500 rows as a local run, and the
+demo is read-mostly by convention rather than by enforcement: approvals and
+rejections are real writes, so the dataset drifts as people click. Reseeding is
+a single command on the box.
 
 ## Testing
 

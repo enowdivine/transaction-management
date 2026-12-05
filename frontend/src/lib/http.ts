@@ -10,12 +10,27 @@ import { NetworkError, toApiError } from './errors';
 function resolveApiOrigin(): string {
   const configured = import.meta.env.VITE_API_URL;
   if (configured) return configured;
-  // In a build, a missing API URL is a deployment bug and failing loudly beats
-  // pointing production at localhost. In dev it is just an unconfigured .env,
-  // so fall back to the documented default from .env.example.
-  if (import.meta.env.PROD) {
-    throw new Error('VITE_API_URL is not set. Copy .env.example to .env.');
-  }
+
+  /*
+   * ── WHY PRODUCTION NEEDS NO API URL ──────────────────────────────────────
+   * Deployed, the API is reached on the same origin as the app: the static
+   * host rewrites /api/* and /health to the API server (see vercel.json), so
+   * the browser only ever talks to one origin. That is deliberate rather than
+   * convenient. A single origin means no CORS preflight on every mutation, no
+   * third-party-cookie question if this ever grows a session, and no build
+   * that has to be rebuilt because the API moved. It also means the API does
+   * not need a certificate of its own, which is what makes a plain reverse
+   * proxy in front of it safe to use.
+   *
+   * So the page's own origin is the correct answer in a build, not a fallback.
+   * VITE_API_URL stays supported for the split-origin case, where it is read
+   * at build time and must be a full origin.
+   */
+  if (import.meta.env.PROD) return window.location.origin;
+
+  // In dev, Vite serves the app and Nest serves the API on separate ports, so
+  // there is a real second origin. Fall back to the documented default from
+  // .env.example rather than making a local checkout need an .env to run.
   return 'http://localhost:3000';
 }
 
