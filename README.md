@@ -320,10 +320,20 @@ keep.
 
 ### Pagination is offset-based
 
-`skip`/`take` plus a `COUNT(*)`, both inside one read-only transaction so the
-total and the page cannot describe different states of the table. It gives
-numbered pages, a last page, and a total, which is what a review dashboard's
-pagination control needs.
+`skip`/`take` plus a `COUNT(*)`. It gives numbered pages, a last page, and a
+total, which is what a review dashboard's pagination control needs.
+
+Two details make it correct rather than just working:
+
+- **Both queries run in one `REPEATABLE READ` transaction.** One transaction is
+  not enough by itself. Under READ COMMITTED, the default, each statement takes
+  its own snapshot, so the count could include a row the page query never saw.
+  REPEATABLE READ keeps one snapshot for the whole transaction. It is read-only,
+  so it can never hit a serialization failure and needs no retry.
+- **Every sort ends in `id`.** Offset pagination needs a total order. Amounts
+  tie all the time, and Postgres may return tied rows in a different order on
+  each query, which shows one row on two pages and hides another. The primary
+  key as the last sort key removes that.
 
 Where it breaks is not subtle. `OFFSET 480000` makes Postgres walk and discard
 those rows before returning any, and the `COUNT(*)` runs on every single
@@ -393,6 +403,29 @@ cards, and both layouts share one hook for the decision, the dialog and the 409
 handling, so the narrow version cannot drift into a second implementation of
 approving a payment.
 
+### The database enforces its own rules
+
+The API validates every input, but that only protects the API. A backfill
+script or a second service writes straight to the table. So the rules that
+define a valid row also live in Postgres:
+
+| Rule | Enforced by |
+| ---- | ----------- |
+| Status is one of three values | Postgres enum |
+| Reference is unique | Unique index. A collision on create is retried with a new reference, and the test forces a real one |
+| Amount is greater than zero | `CHECK ("amountMinor" > 0)` |
+| Currency looks like an ISO 4217 code | `CHAR(3)` plus `CHECK (currency ~ '^[A-Z]{3}$')` |
+| History belongs to a real transaction | Foreign key |
+
+The currency check is the shape only. Which currencies are accepted is the
+API's allow-list, because that is a product decision that should not need a
+migration. The two CHECKs are in a hand-written migration, since Prisma's
+schema language cannot express them.
+
+What is still convention and not constraint: history rows are never updated or
+deleted by this code, but nothing stops a superuser. Revoking UPDATE and DELETE
+on that table from the application role is the production answer.
+
 ## What I would add with more time
 
 **Authentication, and the identity the audit trail is missing.** This is the
@@ -434,6 +467,12 @@ minimum. A reviewer actually wants amount ranges, a date window, currency, and
 reference prefix matching. The amount range is the interesting one, because it
 has to be expressed in minor units to stay exact.
 
+**Soft deletes.** There is no delete endpoint at all, which is the right default
+for money: a transaction that should not have existed is rejected, and the row
+stays as the record. If deletion were ever required it would be a `deletedAt`
+column filtered in the one shared WHERE builder, never a real `DELETE`, because
+the history rows hang off the transaction.
+
 **Frontend component tests.** The pure logic is covered (see below). The
 components that call it are not, and a reviewer should know that is where the
 coverage stops.
@@ -474,7 +513,7 @@ a single command on the box.
 
 ```bash
 cd backend
-npm test          # vitest, *.spec.ts: 136 tests
+npm test          # vitest, *.spec.ts: 143 tests
 npm run test:e2e  # vitest, *.e2e-spec.ts: 64 tests
 npm run lint      # oxlint, type-aware
 npm run typecheck # tsc --noEmit
@@ -484,6 +523,9 @@ npm test          # vitest, *.test.ts: 73 tests
 npm run lint      # eslint
 npm run typecheck # tsc --noEmit, which npm run build also runs first
 ```
+
+The backend lints with oxlint and the frontend with ESLint because those are
+what the current NestJS and Vite templates ship with. Both format with Prettier.
 
 The backend suites need `docker compose up -d --wait` and a migrated database.
 That is deliberate: the central guarantee of this service is a Postgres

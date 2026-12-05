@@ -56,10 +56,16 @@ model Transaction {
   /// a string and the client converts. That is deliberate. A number would be
   /// silently truncated by JavaScript above 2^53 and the corruption would not
   /// surface until a reconciliation months later.
+  ///
+  /// CHECK (amountMinor > 0) is enforced by the database. Prisma cannot
+  /// express a CHECK, so it lives in the integrity_checks migration.
   amountMinor BigInt @db.BigInt
 
-  /// ISO 4217. Three characters, enforced here as well as in the DTO, because
-  /// the length is a property of the standard rather than of one API.
+  /// ISO 4217. The shape, three capital letters, is enforced by the column
+  /// type and a CHECK in the integrity_checks migration, because it is a
+  /// property of the standard. WHICH codes are accepted is the API's
+  /// allow-list, because that is a product decision that changes without a
+  /// migration.
   currency String @db.Char(3)
 
   description String?

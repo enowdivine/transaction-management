@@ -29,6 +29,22 @@ import {
 } from './transactions.service.js';
 
 /**
+ * References the next calls to `generateReference` must return, oldest first.
+ * Empty in every test but the collision ones, where the real generator would
+ * need about 10^14 attempts to produce a duplicate on its own.
+ */
+const forcedReferences = vi.hoisted(() => [] as string[]);
+
+vi.mock('./domain/reference.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./domain/reference.js')>();
+  return {
+    ...actual,
+    generateReference: () =>
+      forcedReferences.shift() ?? actual.generateReference(),
+  };
+});
+
+/**
  * ═══════════════════════════════════════════════════════════════════════════
  *  THESE TESTS RUN AGAINST THE REAL POSTGRES ON localhost:5433.
  * ═══════════════════════════════════════════════════════════════════════════
@@ -194,6 +210,69 @@ describe('TransactionsService (against a real database)', () => {
     it('defaults the currency to XAF', async () => {
       const created = await createPending({ currency: undefined });
       expect(created.currency).toBe('XAF');
+    });
+
+    /* Forced against the real unique index on purpose. Where Prisma reports
+       the violated constraint depends on the driver, so a hand-built P2002
+       would only prove the code matches the error the test invented. */
+    it('regenerates the reference when the generated one is already taken', async () => {
+      const existing = await createPending();
+
+      forcedReferences.push(existing.reference);
+      const created = await createPending();
+
+      expect(created.reference).not.toBe(existing.reference);
+      expect(created.reference).toMatch(/^TXN-/);
+    });
+
+    it('gives up after three collisions instead of retrying forever', async () => {
+      const existing = await createPending();
+
+      forcedReferences.push(
+        existing.reference,
+        existing.reference,
+        existing.reference,
+      );
+
+      await expect(createPending()).rejects.toMatchObject({ code: 'P2002' });
+      expect(forcedReferences).toHaveLength(0);
+    });
+  });
+
+  // ─────────────────────────────────────────────── database constraints ────
+
+  /* These bypass the service and the DTOs entirely, because the point is what
+     the table refuses when the application's validation is not in the way. */
+  describe('what the database refuses on its own', () => {
+    async function insertRaw(data: { amountMinor: bigint; currency: string }) {
+      const row = await prisma.transaction.create({
+        data: { reference: `RAW-${randomUUID()}`, ...data },
+      });
+      createdIds.add(row.id);
+      return row;
+    }
+
+    it('refuses a zero amount', async () => {
+      await expect(
+        insertRaw({ amountMinor: 0n, currency: 'XAF' }),
+      ).rejects.toThrow(/transactions_amountMinor_positive/);
+    });
+
+    it('refuses a negative amount', async () => {
+      await expect(
+        insertRaw({ amountMinor: -1n, currency: 'XAF' }),
+      ).rejects.toThrow(/transactions_amountMinor_positive/);
+    });
+
+    it('refuses a currency that is not three capital letters', async () => {
+      await expect(
+        insertRaw({ amountMinor: 1n, currency: 'xaf' }),
+      ).rejects.toThrow(/transactions_currency_iso4217_shape/);
+    });
+
+    it('accepts a well-formed code outside the API allow-list, which is policy and not shape', async () => {
+      const row = await insertRaw({ amountMinor: 1n, currency: 'JPY' });
+      expect(row.currency).toBe('JPY');
     });
   });
 
@@ -563,6 +642,32 @@ describe('TransactionsService (against a real database)', () => {
   // ──────────────────────────────────────────────────────────────── list ────
 
   describe('list', () => {
+    it('pages through rows that tie on the sort key without repeating or skipping any', async () => {
+      const created = await Promise.all(
+        Array.from({ length: 7 }, () =>
+          createPending({ description: 'tie', amountMinor: 777n }),
+        ),
+      );
+
+      const seen: string[] = [];
+      for (let page = 1; page <= 4; page += 1) {
+        const result = await service.list({
+          search: `${RUN_TAG} tie`,
+          sort: 'amountMinor:asc',
+          page,
+          pageSize: 2,
+        });
+        seen.push(...result.data.map((row) => row.id));
+      }
+
+      /* Every row exactly once. Seven identical amounts have no order of
+         their own, so this only holds because the sort ends in the id. */
+      expect(seen).toHaveLength(7);
+      expect(new Set(seen)).toEqual(new Set(created.map((row) => row.id)));
+      /* And the order within the tie is the documented one, id descending. */
+      expect(seen).toEqual([...seen].sort().reverse());
+    });
+
     it('returns the documented envelope with amounts as strings', async () => {
       await createPending({ description: 'envelope', amountMinor: 1n });
 

@@ -230,21 +230,39 @@ export class TransactionsService {
        describe the same set of rows. See buildTransactionWhere. */
     const where = buildTransactionWhere(query);
 
-    /* One database transaction for both queries.
-       The count and the page have to agree: read them separately and a
-       concurrent insert between the two makes `total` describe a table the
-       returned rows did not come from, which shows up as a dashboard whose
-       last page is empty. A read-only transaction is cheap and removes the
-       question. */
-    const [rows, total] = await this.prisma.$transaction([
-      this.prisma.transaction.findMany({
-        where,
-        orderBy: SORT_OPTIONS[query.sort ?? DEFAULT_SORT],
-        skip: (page - 1) * pageSize,
-        take: pageSize,
-      }),
-      this.prisma.transaction.count({ where }),
-    ]);
+    /* ── ONE SNAPSHOT FOR BOTH QUERIES, WHICH TAKES REPEATABLE READ ────────
+       The count and the page have to agree: if an insert commits between the
+       two, `total` describes a table the returned rows did not come from,
+       which shows up as a dashboard whose last page is empty.
+
+       Putting both in one transaction is NOT enough on its own. Under READ
+       COMMITTED, the default, every statement takes a fresh snapshot, so the
+       COUNT would still see the insert the SELECT missed. REPEATABLE READ is
+       the level at which a transaction keeps one snapshot for its whole
+       life, so it is asked for by name here.
+
+       It costs nothing in this shape. Postgres only raises serialization
+       failures at this level for transactions that WRITE a row somebody else
+       changed; this one only reads, so there is nothing to retry. */
+    const [rows, total] = await this.prisma.$transaction(
+      [
+        this.prisma.transaction.findMany({
+          where,
+          /* ── WHY EVERY SORT ENDS IN `id` ────────────────────────────────
+             OFFSET pagination is only correct over a total order. Amounts
+             tie constantly and timestamps tie whenever two rows share a
+             millisecond, and Postgres is free to return tied rows in a
+             different order on each query. Without a unique last key the
+             same row can appear on page 2 and again on page 3 while another
+             is never shown at all. The primary key makes the order total. */
+          orderBy: [SORT_OPTIONS[query.sort ?? DEFAULT_SORT], { id: 'desc' }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        this.prisma.transaction.count({ where }),
+      ],
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
 
     return {
       /* List rows carry no history. See TransactionResponseDto.statusHistory. */
@@ -684,14 +702,27 @@ function keysetAfter(after: {
   };
 }
 
+/** The unique index on `transactions.reference`, as the init migration names it. */
+const REFERENCE_UNIQUE_INDEX = 'transactions_reference_key';
+
 /**
  * Was this a collision on the generated reference, as opposed to any other
  * unique violation?
  *
- * Checked by field rather than by error code alone. P2002 means "some unique
- * constraint", and retrying with a fresh reference is only the right answer
- * for the reference. A P2002 on anything else is a different bug and must
- * surface, not be swallowed by the retry loop.
+ * Checked by constraint rather than by error code alone. P2002 means "some
+ * unique constraint", and retrying with a fresh reference is only the right
+ * answer for the reference. A P2002 on anything else is a different bug and
+ * must surface, not be swallowed by the retry loop.
+ *
+ * ── WHY IT READS TWO SHAPES ───────────────────────────────────────────────
+ * Where Prisma reports the violated constraint depends on how it talks to
+ * the database. Through a driver adapter, which is the only mode Prisma 7
+ * has and what this service runs on, the detail is the driver's own error
+ * under `meta.driverAdapterError.cause.constraint`, as an index name or a
+ * field list. The older engine put a field list in `meta.target`. Reading
+ * only `meta.target` compiles, passes every test that mocks the error, and
+ * never matches in production, so the retry would be dead code. The test for
+ * this forces a real collision against Postgres for that reason.
  */
 function isReferenceCollision(error: unknown): boolean {
   if (
@@ -701,14 +732,40 @@ function isReferenceCollision(error: unknown): boolean {
     return false;
   }
 
-  const target: unknown = error.meta?.target;
-  if (!Array.isArray(target)) {
-    /* Prisma does not always populate `meta.target`. Without it there is no
-       way to know which constraint fired, and retrying blind could loop on an
-       error a new reference cannot fix, so the error is allowed through. */
-    return false;
+  /* If neither shape is present there is no way to know which constraint
+     fired, and retrying blind could loop on an error a new reference cannot
+     fix, so the error is allowed through. */
+  const violated = violatedConstraintNames(error.meta);
+  return (
+    violated.includes('reference') || violated.includes(REFERENCE_UNIQUE_INDEX)
+  );
+}
+
+/** Every field or index name a P2002's metadata blames, from either shape. */
+function violatedConstraintNames(meta: unknown): string[] {
+  if (!isRecord(meta)) {
+    return [];
   }
 
-  const fields: unknown[] = target;
-  return fields.includes('reference');
+  const names: unknown[] = [];
+
+  if (Array.isArray(meta.target)) {
+    names.push(...(meta.target as unknown[]));
+  }
+
+  const adapterError = meta.driverAdapterError;
+  const cause = isRecord(adapterError) ? adapterError.cause : undefined;
+  const constraint = isRecord(cause) ? cause.constraint : undefined;
+  if (isRecord(constraint)) {
+    if (Array.isArray(constraint.fields)) {
+      names.push(...(constraint.fields as unknown[]));
+    }
+    names.push(constraint.index);
+  }
+
+  return names.filter((name): name is string => typeof name === 'string');
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
 }
