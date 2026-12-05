@@ -1,0 +1,116 @@
+// Transaction management, with the data-integrity decisions made in the
+// schema rather than in application code wherever Postgres can enforce them.
+//
+// The three that matter, argued at their fields below: money is an integer in
+// minor units, the status is a database enum rather than a string, and every
+// status change leaves an immutable history row.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // The connection string lives in prisma.config.ts, not here. Prisma 7 moved
+  // datasource URLs into the config file so that the schema stays a pure
+  // description of the data and the environment is resolved in one place.
+}
+
+/// The lifecycle of a transaction.
+///
+/// A Postgres enum rather than a varchar with a check constraint, or a string
+/// validated only in the application. The point is that a row carrying a
+/// status this system has never heard of cannot exist, no matter what writes
+/// it: a migration, a support query typed into psql at 2am, or a second
+/// service added later. Validation in the API protects the API; this protects
+/// the data.
+enum TransactionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// One movement of money.
+model Transaction {
+  id String @id @default(uuid()) @db.Uuid
+
+  /// The handle humans use: support tickets, reconciliation files, customer
+  /// emails. Generated server-side and never accepted from the client, so it
+  /// cannot be chosen or guessed, and unique at the database level because a
+  /// reference that identifies two transactions is worse than no reference.
+  reference String @unique
+
+  /// MINOR UNITS, AS AN INTEGER. 1500 is 15.00 XAF.
+  ///
+  /// Floating point cannot represent 0.1, so a float balance drifts; the
+  /// drift is invisible per row and material across a ledger. Two options
+  /// remain. Postgres NUMERIC is exact and is what a general ledger uses, and
+  /// integer minor units are exact, cheaper to index and compare, and free of
+  /// the "how many decimal places" question at the boundary of every API.
+  ///
+  /// BigInt because a 32-bit integer tops out near 2.1 billion, which in XAF
+  /// (a currency with no minor unit in practice, so amounts carry their full
+  /// magnitude) is a sum a payments system will genuinely meet.
+  ///
+  /// The trade-off, stated: JSON has no BigInt, so the API serialises this as
+  /// a string and the client converts. That is deliberate. A number would be
+  /// silently truncated by JavaScript above 2^53 and the corruption would not
+  /// surface until a reconciliation months later.
+  amountMinor BigInt @db.BigInt
+
+  /// ISO 4217. Three characters, enforced here as well as in the DTO, because
+  /// the length is a property of the standard rather than of one API.
+  currency String @db.Char(3)
+
+  description String?
+
+  status TransactionStatus @default(PENDING)
+
+  /// Append-only. See TransactionStatusHistory.
+  statusHistory TransactionStatusHistory[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// The dashboard's default view is "newest first, optionally filtered by
+  /// status", so the composite matches that query rather than making Postgres
+  /// sort a filtered set. Column order matters: equality first, then the sort.
+  @@index([status, createdAt(sort: Desc)])
+  /// The unfiltered dashboard, which is the common case.
+  @@index([createdAt(sort: Desc)])
+  @@map("transactions")
+}
+
+/// Why a transaction is in the state it is in.
+///
+/// ── WHY AN AUDIT TABLE AND NOT JUST `updatedAt` ────────────────────────────
+/// A status column answers "what is it now". Money operations get asked "who
+/// moved it, when, and on what grounds", by a customer, by an auditor, or by
+/// the engineer working out how a transaction ended up approved twice. That
+/// question cannot be answered from a column that was overwritten.
+///
+/// Rows are written in the SAME database transaction as the status change, so
+/// there is no window in which a transaction is approved and unexplained. The
+/// table is append-only by convention: nothing in this codebase updates or
+/// deletes a row, which is what makes it evidence rather than a cache.
+model TransactionStatusHistory {
+  id String @id @default(uuid()) @db.Uuid
+
+  transactionId String      @db.Uuid
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  /// Null for the creation row, where there is no previous state. Modelling
+  /// creation as history too means the timeline has no gap at its start.
+  fromStatus TransactionStatus?
+  toStatus   TransactionStatus
+
+  /// Free text from the approver. Optional, because a rejection often has a
+  /// reason and an approval usually does not.
+  reason String?
+
+  createdAt DateTime @default(now())
+
+  /// The detail page reads one transaction's history oldest-first.
+  @@index([transactionId, createdAt])
+  @@map("transaction_status_history")
+}
