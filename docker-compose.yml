@@ -1,0 +1,29 @@
+# Postgres only. The apps run on the host so that a reviewer can attach a
+# debugger and get hot reload without rebuilding an image, which is the
+# shortest path from `git clone` to a running system.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ejara-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ejara
+      POSTGRES_PASSWORD: ejara
+      POSTGRES_DB: ejara_transactions
+    ports:
+      # 5433 on the host, not 5432: a developer machine very often already has
+      # a Postgres listening on 5432, and a port clash on first run is a poor
+      # first impression. The container still speaks 5432 internally.
+      - "5433:5432"
+    volumes:
+      - ejara_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Depends on this rather than a sleep, so `docker compose up --wait`
+      # returns when the database can actually accept a connection.
+      test: ["CMD-SHELL", "pg_isready -U ejara -d ejara_transactions"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  ejara_pgdata:
